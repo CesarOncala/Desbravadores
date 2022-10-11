@@ -136,8 +136,7 @@ namespace Desbravadores.Controllers
                         new Claim(ClaimTypes.DateOfBirth, user.YearOfBirth.ToString()),
                         new Claim("UserId", user.Id.ToString()),
                         new Claim("Nivel", user.Nivel.ToString()),
-                        new Claim("Score",user.Score.ToString()),
-                        new Claim("Unidade",user.Unidade?.Name.ToString() ?? "Sem unidade 😒"),
+                        new Claim("Score",user.Score.ToString())
             });
 
             var tokenDescriptor = new SecurityTokenDescriptor
