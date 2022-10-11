@@ -111,7 +111,7 @@ namespace Desbravadores.Controllers
         [HttpPost("authenticate")]
         public async Task<IActionResult> Authenticate([FromBody] UsuarioDTO user)
         {
-            var userData = this._context.Usuarios.FirstOrDefault(o => o.Email.Trim().ToUpper() == user.Email.ToUpper().Trim()
+            var userData = this._context.Usuarios.Include(o=> o.Unidade).FirstOrDefault(o => o.Email.Trim().ToUpper() == user.Email.ToUpper().Trim()
              && user.Password == user.Password
             );
 
@@ -137,6 +137,7 @@ namespace Desbravadores.Controllers
                         new Claim("UserId", user.Id.ToString()),
                         new Claim("Nivel", user.Nivel.ToString()),
                         new Claim("Score",user.Score.ToString()),
+                        new Claim("Unidade",user.Unidade?.Name.ToString() ?? "Sem unidade 😒"),
             });
 
             var tokenDescriptor = new SecurityTokenDescriptor

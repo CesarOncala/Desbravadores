@@ -56,8 +56,9 @@ namespace Desbravadores.Controllers
 
 
             var ids = unidade.Membros.Select(o => o.Id).ToList();
-            var removerMembros = await this._context.Usuarios.Where(o => !ids.Any(x => x == o.Id) && unidade.Id == o.Id).ToListAsync();
+            var removerMembros = await this._context.Usuarios.Where(o => !ids.Any(x => x == o.Id) && unidade.Id == o.UnidadeId).ToListAsync();
             removerMembros.ForEach(o => o.UnidadeId = null);
+            this._context.UpdateRange(removerMembros);
             await this._context.SaveChangesAsync();
 
 
