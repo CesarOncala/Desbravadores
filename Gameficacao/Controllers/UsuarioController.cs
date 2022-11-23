@@ -112,7 +112,7 @@ namespace Desbravadores.Controllers
         public async Task<IActionResult> Authenticate([FromBody] UsuarioDTO user)
         {
             var userData = this._context.Usuarios.Include(o=> o.Unidade).FirstOrDefault(o => o.Email.Trim().ToUpper() == user.Email.ToUpper().Trim()
-             && user.Password == user.Password
+             && o.password == user.Password
             );
 
             if (userData is null)
