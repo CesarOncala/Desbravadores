@@ -1,17 +1,21 @@
 using Desbravadores.Data;
 using Desbravadores.models;
 using Desbravadores.Security;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// ---- Data -----------------------------------------------------------------------------------
 builder.Services.AddDbContext<DataContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
 
+// ---- Security -------------------------------------------------------------------------------
 // JWT secret: validated at startup so a missing/short secret fails fast with a clear message.
 builder.Services.AddOptions<JwtSettings>()
     .BindConfiguration(JwtSettings.SectionName)
@@ -32,10 +36,38 @@ builder.Services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationSc
         options.TokenValidationParameters = TokenService.CreateValidationParameters(jwt.Value);
     });
 
+// Every endpoint requires a valid token unless it explicitly opts out with [AllowAnonymous].
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
+
+// The API is consumed by a mobile app with Bearer tokens (no cookies), so any origin may call it.
+builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
+
+// ---- MVC + errors -----------------------------------------------------------------------------
 // The mobile app (TCCDBV) sometimes sends null for collections/navigations; only explicit
 // [Required] attributes should make a property mandatory.
 builder.Services.AddControllers(o => o.SuppressImplicitRequiredAttributeForNonNullableReferenceTypes = true)
-    .AddNewtonsoftJson(o => o.SerializerSettings.ReferenceLoopHandling = Newtonsoft.Json.ReferenceLoopHandling.Ignore);
+    .AddNewtonsoftJson();
+
+builder.Services.AddProblemDetails();
+builder.Services.Configure<ApiBehaviorOptions>(options =>
+{
+    var defaultFactory = options.InvalidModelStateResponseFactory;
+    options.InvalidModelStateResponseFactory = context =>
+    {
+        var result = defaultFactory(context);
+        if (result is ObjectResult { Value: ValidationProblemDetails problem })
+        {
+            // Same extra fields as business errors, so the app can show the message.
+            problem.Extensions["message"] = string.Join(" ", problem.Errors.SelectMany(e => e.Value));
+            problem.Extensions["sucess"] = false;
+        }
+
+        return result;
+    };
+});
+
+builder.Services.AddHealthChecks().AddDbContextCheck<DataContext>("database");
 
 builder.Services.AddSwaggerGen(c =>
 {
@@ -53,8 +85,6 @@ builder.Services.AddSwaggerGen(c =>
     });
 });
 
-builder.Services.AddCors();
-
 var app = builder.Build();
 
 // Optional: creates the first Lider when BootstrapLider:* is configured and no Lider exists yet.
@@ -69,17 +99,24 @@ if (bootstrap is { IsConfigured: true })
         app.Logger);
 }
 
-app.UseCors(x => x.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader());
+// Unhandled exceptions and bare status codes (401, 403, 404...) become ProblemDetails.
+app.UseExceptionHandler();
+app.UseStatusCodePages();
 
-app.UseSwagger();
-app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "Desbravadores API v1"));
+if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger:Enabled"))
+{
+    app.UseSwagger();
+    app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "Desbravadores API v1"));
+}
 
 app.UseHttpsRedirection();
+app.UseCors();
 
 app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapHealthChecks("/health").AllowAnonymous();
 
 await app.RunAsync();
 
