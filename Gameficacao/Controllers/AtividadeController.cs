@@ -54,6 +54,8 @@ namespace Desbravadores.Controllers
                 this._context.Update(atividade);
                 this._context.KeepStoredPasswordHashes();
                 await this._context.SaveChangesAsync();
+
+                return Ok(atividade);
             }
 
             return NotFound(new { sucess = false, Message = "Não encontrado!" });
