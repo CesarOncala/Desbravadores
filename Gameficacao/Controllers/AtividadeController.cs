@@ -1,5 +1,6 @@
 ﻿using Desbravadores.Data;
 using Desbravadores.models;
+using Desbravadores.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -43,8 +44,7 @@ namespace Desbravadores.Controllers
         [HttpPut]
         public async Task<IActionResult> Put([FromBody] Atividade atividade)
         {
-            bool isLider = (User.Claims.
-                FirstOrDefault(o => o.Type == ClaimTypes.Role).Value) == Usuario.Roles.Lider.ToString();
+            bool isLider = User.IsLider();
 
             if ((await this._context.Atividades.AsNoTracking().FirstOrDefaultAsync(o=> o.Id == atividade.Id)) is not null)
             {
@@ -63,7 +63,7 @@ namespace Desbravadores.Controllers
         [HttpGet("atividadeslider")]
         public async Task<IActionResult> GetAtividadesLider()
         {
-            int userId = int.Parse(User.Claims.FirstOrDefault(o => o.Type == "UserId").Value);
+            int userId = User.GetUserId();
 
             var q = await this._context.Unidades.Include(o => o.Atividades)
                     .Where(o => o.LiderId == userId).ToListAsync();
@@ -76,7 +76,7 @@ namespace Desbravadores.Controllers
         [HttpGet("atividadesdesbravador")]
         public async Task<IActionResult> GetAtividadesDesbravador()
         {
-            int userId = int.Parse(User.Claims.FirstOrDefault(o => o.Type == "UserId").Value);
+            int userId = User.GetUserId();
 
             var q = await this._context.Usuarios.Include(o=> o.Atividades).ThenInclude(o=> o.Unidade)
                 .Where(o=> o.Id == userId).ToListAsync();

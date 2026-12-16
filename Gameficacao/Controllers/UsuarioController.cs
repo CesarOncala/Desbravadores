@@ -1,5 +1,6 @@
 ﻿using Desbravadores.Data;
 using Desbravadores.models;
+using Desbravadores.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -24,11 +25,11 @@ namespace Desbravadores.Controllers
     {
 
         readonly DataContext _context;
-        readonly IConfiguration _configuration;
+        readonly ITokenService _tokenService;
 
-        public UsersController(DataContext context, IConfiguration configuration)
+        public UsersController(DataContext context, ITokenService tokenService)
         {
-            this._configuration = configuration;
+            this._tokenService = tokenService;
             this._context = context;
         }
 
@@ -78,7 +79,7 @@ namespace Desbravadores.Controllers
         [HttpGet("ListDBVS")]
         public async Task<IActionResult> ListDBVS()
         {
-            int userId = int.Parse(User.Claims.FirstOrDefault(o => o.Type == "UserId").Value);
+            int userId = User.GetUserId();
             return Ok((await this._context.Usuarios.Where(o=> o.Id != userId).ToListAsync()));
         }
 
@@ -109,7 +110,7 @@ namespace Desbravadores.Controllers
 
         [AllowAnonymous]
         [HttpPost("authenticate")]
-        public async Task<IActionResult> Authenticate([FromBody] UsuarioDTO user)
+        public IActionResult Authenticate([FromBody] UsuarioDTO user)
         {
             var userData = this._context.Usuarios.Include(o=> o.Unidade).FirstOrDefault(o => o.Email.Trim().ToUpper() == user.Email.ToUpper().Trim()
              && o.password == user.Password
@@ -118,42 +119,7 @@ namespace Desbravadores.Controllers
             if (userData is null)
                 return NotFound(new { Message = "Email ou senha inválidos!" });
 
-            var jwtToken = await GenerateJwtToken(userData);
-
-            return Ok(new { user = jwtToken.user, jwt = jwtToken.token });
+            return Ok(new { user = userData, jwt = this._tokenService.CreateToken(userData) });
         }
-
-        async Task<(Usuario user, string token)> GenerateJwtToken(Usuario user)
-        {
-            var tokenHandler = new JwtSecurityTokenHandler();
-            var key = Encoding.UTF8.GetBytes(_configuration["AppSettings:Secret"]);
-
-            var claims = new ClaimsIdentity(new Claim[]
-            {
-                        new Claim(ClaimTypes.NameIdentifier, user.Name),
-                        new Claim(ClaimTypes.Email, user.Email),
-                        new Claim(ClaimTypes.Role, user.Role.ToString()),
-                        new Claim(ClaimTypes.DateOfBirth, user.YearOfBirth.ToString()),
-                        new Claim("UserId", user.Id.ToString()),
-                        new Claim("Nivel", user.Nivel.ToString()),
-                        new Claim("Score",user.Score.ToString())
-            });
-
-            var tokenDescriptor = new SecurityTokenDescriptor
-            {
-                Subject = claims,
-                Expires = DateTime.UtcNow.AddHours(8),
-                SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha256Signature)
-            };
-
-            var token = tokenHandler.CreateToken(tokenDescriptor);
-
-            return (user, tokenHandler.WriteToken(token));
-
-        }
-
-
-
-
     }
 }
