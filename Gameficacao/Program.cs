@@ -57,6 +57,18 @@ builder.Services.AddCors();
 
 var app = builder.Build();
 
+// Optional: creates the first Lider when BootstrapLider:* is configured and no Lider exists yet.
+var bootstrap = app.Configuration.GetSection(BootstrapLiderSettings.SectionName).Get<BootstrapLiderSettings>();
+if (bootstrap is { IsConfigured: true })
+{
+    using var scope = app.Services.CreateScope();
+    await LiderBootstrapper.EnsureLiderAsync(
+        scope.ServiceProvider.GetRequiredService<DataContext>(),
+        scope.ServiceProvider.GetRequiredService<IUsuarioPasswordHasher>(),
+        bootstrap,
+        app.Logger);
+}
+
 app.UseCors(x => x.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader());
 
 app.UseSwagger();
@@ -69,6 +81,6 @@ app.UseAuthorization();
 
 app.MapControllers();
 
-app.Run();
+await app.RunAsync();
 
 public partial class Program;

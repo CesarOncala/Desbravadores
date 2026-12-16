@@ -1,94 +1,134 @@
-﻿using Desbravadores.Data;
+using Desbravadores.Contracts;
+using Desbravadores.Data;
 using Desbravadores.models;
 using Desbravadores.Security;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using System.Linq;
-using System.Security.Claims;
-using System.Threading.Tasks;
 
-namespace Desbravadores.Controllers
+namespace Desbravadores.Controllers;
+
+[Authorize(Roles = AppRoles.Todos)]
+[ApiController]
+[Route("api/[controller]")]
+[Produces("application/json")]
+public sealed class AtividadeController(DataContext context) : ApiControllerBase
 {
-    [Authorize(Roles = "Lider,Desbravador")]
-    [Route("api/[controller]")]
-    [ApiController]
-    public class AtividadeController : ControllerBase
+    [Authorize(Roles = AppRoles.Lider)]
+    [HttpPost]
+    [ProducesResponseType<AtividadeResponse>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> Post([FromBody] AtividadeCreateRequest request, CancellationToken ct)
     {
-        readonly DataContext _context;
+        var titulo = request.Titulo!.Trim();
+        if (await TituloEmUsoAsync(titulo, exceptId: 0, ct))
+            return Error(StatusCodes.Status400BadRequest, "Já existe uma atividade com este titulo!");
 
-        public AtividadeController(DataContext context)
+        var unidadeId = request.UnidadeId ?? request.Unidade?.Id;
+        Unidade? unidade = null;
+        if (unidadeId is not null)
         {
-            this._context = context;
+            unidade = await context.Unidades.FindAsync([unidadeId.Value], ct);
+            if (unidade is null)
+                return Error(StatusCodes.Status400BadRequest, "Unidade não encontrada!");
         }
 
-        [Authorize(Roles = "Lider")]
-        [HttpPost]
-        public async Task<IActionResult> Post([FromBody] Atividade atividade)
+        var ids = (request.Desbravadores ?? []).Select(o => o.Id).Distinct().ToList();
+        var desbravadores = await context.Usuarios.Where(o => ids.Contains(o.Id)).ToListAsync(ct);
+        if (desbravadores.Count != ids.Count)
+            return Error(StatusCodes.Status400BadRequest, "Um ou mais desbravadores não existem!");
+
+        var atividade = new Atividade
         {
-            if ((await this._context.Atividades.
-                FirstOrDefaultAsync(o => o.Titulo.ToUpper().Trim() == atividade.Titulo.ToUpper().Trim())) is null)
+            Titulo = titulo,
+            Descricao = request.Descricao,
+            Unidade = unidade,
+            Desbravadores = desbravadores,
+        };
+
+        context.Atividades.Add(atividade);
+        await context.SaveChangesAsync(ct);
+        return StatusCode(StatusCodes.Status201Created, atividade.ToResponse());
+    }
+
+    /// <summary>
+    /// A Desbravador who takes part in the activity sends the report (<c>relatorio</c>).
+    /// The Lider of the activity's unit reviews it: the update marks the activity as finished.
+    /// </summary>
+    [HttpPut]
+    [ProducesResponseType<AtividadeResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Put([FromBody] AtividadeUpdateRequest request, CancellationToken ct)
+    {
+        var atividade = await context.Atividades
+            .Include(o => o.Unidade)
+            .Include(o => o.Desbravadores)
+            .FirstOrDefaultAsync(o => o.Id == request.Id, ct);
+
+        if (atividade is null)
+            return Error(StatusCodes.Status404NotFound, "Não encontrado!");
+
+        var userId = User.GetUserId();
+
+        if (User.IsLider())
+        {
+            if (atividade.Unidade is not null && atividade.Unidade.LiderId != userId)
+                return Error(StatusCodes.Status403Forbidden, "Apenas o líder da unidade pode finalizar esta atividade.");
+
+            if (request.Titulo is not null)
             {
-
-                this._context.Atividades.Update(atividade);
-                this._context.KeepStoredPasswordHashes();
-                await this._context.SaveChangesAsync();
-
-                return Ok(atividade);
+                var titulo = request.Titulo.Trim();
+                if (await TituloEmUsoAsync(titulo, atividade.Id, ct))
+                    return Error(StatusCodes.Status400BadRequest, "Já existe uma atividade com este titulo!");
+                atividade.Titulo = titulo;
             }
 
-            return BadRequest(new { sucess = false, Message = "Já existe uma atividade com este titulo!" });
+            if (request.Descricao is not null) atividade.Descricao = request.Descricao;
+            if (request.Relatorio is not null) atividade.Relatorio = request.Relatorio;
+            atividade.Finalizada = true;
         }
-
-
-        [HttpPut]
-        public async Task<IActionResult> Put([FromBody] Atividade atividade)
+        else
         {
-            bool isLider = User.IsLider();
+            if (atividade.Desbravadores.All(o => o.Id != userId))
+                return Error(StatusCodes.Status403Forbidden, "Você não participa desta atividade.");
 
-            if ((await this._context.Atividades.AsNoTracking().FirstOrDefaultAsync(o=> o.Id == atividade.Id)) is not null)
-            {
-                atividade.Finalizada = isLider;
+            if (atividade.Finalizada)
+                return Error(StatusCodes.Status409Conflict, "Esta atividade já foi finalizada.");
 
-                this._context.Update(atividade);
-                this._context.KeepStoredPasswordHashes();
-                await this._context.SaveChangesAsync();
-
-                return Ok(atividade);
-            }
-
-            return NotFound(new { sucess = false, Message = "Não encontrado!" });
-
+            atividade.Relatorio = request.Relatorio;
         }
 
+        await context.SaveChangesAsync(ct);
+        return Ok(atividade.ToResponse());
+    }
 
-        [Authorize(Roles = "Lider")]
-        [HttpGet("atividadeslider")]
-        public async Task<IActionResult> GetAtividadesLider()
-        {
-            int userId = User.GetUserId();
+    [Authorize(Roles = AppRoles.Lider)]
+    [HttpGet("atividadeslider")]
+    public async Task<IEnumerable<AtividadeResponse>> GetAtividadesLider(CancellationToken ct)
+    {
+        var userId = User.GetUserId();
+        return (await Atividades().Where(o => o.Unidade!.LiderId == userId).ToListAsync(ct)).Select(o => o.ToResponse());
+    }
 
-            var q = await this._context.Unidades.Include(o => o.Atividades)
-                    .Where(o => o.LiderId == userId).ToListAsync();
+    [Authorize(Roles = AppRoles.Desbravador)]
+    [HttpGet("atividadesdesbravador")]
+    public async Task<IEnumerable<AtividadeResponse>> GetAtividadesDesbravador(CancellationToken ct)
+    {
+        var userId = User.GetUserId();
+        return (await Atividades().Where(o => o.Desbravadores.Any(d => d.Id == userId)).ToListAsync(ct))
+            .Select(o => o.ToResponse());
+    }
 
-            return Ok(q.SelectMany(o => o.Atividades));
+    IQueryable<Atividade> Atividades() => context.Atividades.AsNoTracking()
+        .Include(o => o.Unidade)
+        .Include(o => o.Desbravadores)
+        .OrderBy(o => o.Id);
 
-        }
-
-        [Authorize(Roles = "Desbravador")]
-        [HttpGet("atividadesdesbravador")]
-        public async Task<IActionResult> GetAtividadesDesbravador()
-        {
-            int userId = User.GetUserId();
-
-            var q = await this._context.Usuarios.Include(o=> o.Atividades).ThenInclude(o=> o.Unidade)
-                .Where(o=> o.Id == userId).ToListAsync();
-
-            return Ok(q.SelectMany(o => o.Atividades));
-
-        }
-
-
+    Task<bool> TituloEmUsoAsync(string titulo, int exceptId, CancellationToken ct)
+    {
+        var normalized = titulo.ToUpperInvariant();
+        return context.Atividades.AnyAsync(o => o.Id != exceptId && o.Titulo!.Trim().ToUpper() == normalized, ct);
     }
 }
