@@ -11,7 +11,6 @@ namespace Desbravadores.Controllers;
 [Authorize(Roles = AppRoles.Todos)]
 [ApiController]
 [Route("api/[controller]")]
-[Produces("application/json")]
 public sealed class AtividadeController(DataContext context) : ApiControllerBase
 {
     [Authorize(Roles = AppRoles.Lider)]

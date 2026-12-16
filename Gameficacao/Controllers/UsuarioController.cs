@@ -12,7 +12,6 @@ namespace Desbravadores.Controllers;
 [ApiController]
 [Route("api/Usuario")]
 [Route("api/Users")] // Legacy route still used by the TCCDBV mobile app.
-[Produces("application/json")]
 public sealed class UsuarioController(
     DataContext context,
     ITokenService tokenService,
