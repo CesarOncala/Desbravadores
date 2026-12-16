@@ -60,6 +60,9 @@ jobs:
       - name: Restore tools
         run: dotnet tool restore
 
+      - name: Restore packages
+        run: dotnet restore
+
       - name: Model has no pending changes
         run: dotnet ef migrations has-pending-model-changes
 
