@@ -13,6 +13,19 @@ namespace Desbravadores.Data
         public DbSet<Atividade> Atividades { get; set; }
         public DbSet<Usuario> Usuarios { get; set; }
 
+        /// <summary>
+        /// Controllers that attach a client-supplied object graph (Update) must never overwrite
+        /// stored password hashes: the hash is not part of any request or response.
+        /// </summary>
+        public void KeepStoredPasswordHashes()
+        {
+            foreach (var entry in ChangeTracker.Entries<Usuario>())
+            {
+                if (entry.State == EntityState.Modified)
+                    entry.Property(o => o.PasswordHash).IsModified = false;
+            }
+        }
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             modelBuilder.Entity<Usuario>()

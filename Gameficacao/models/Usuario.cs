@@ -9,7 +9,10 @@ namespace Desbravadores.models
         public string? Email { get; set; }
         public Roles Role { get; set; }
         public int YearOfBirth { get; set; }
-        public string? password { get; set; }
+        /// <summary>Password hash produced by <see cref="Desbravadores.Security.UsuarioPasswordHasher"/>. Never serialized.</summary>
+        [Newtonsoft.Json.JsonIgnore]
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string? PasswordHash { get; set; }
         public int Nivel { get; set; }
 
         public Unidade? Unidade { get; set; }

@@ -32,6 +32,7 @@ namespace Desbravadores.Controllers
             {
 
                 this._context.Atividades.Update(atividade);
+                this._context.KeepStoredPasswordHashes();
                 await this._context.SaveChangesAsync();
 
                 return Ok(atividade);
@@ -51,6 +52,7 @@ namespace Desbravadores.Controllers
                 atividade.Finalizada = isLider;
 
                 this._context.Update(atividade);
+                this._context.KeepStoredPasswordHashes();
                 await this._context.SaveChangesAsync();
             }
 

@@ -1,5 +1,6 @@
 ﻿using Desbravadores.Data;
 using Desbravadores.models;
+using Desbravadores.Contracts;
 using Desbravadores.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -26,22 +27,34 @@ namespace Desbravadores.Controllers
 
         readonly DataContext _context;
         readonly ITokenService _tokenService;
+        readonly IUsuarioPasswordHasher _passwordHasher;
 
-        public UsersController(DataContext context, ITokenService tokenService)
+        public UsersController(DataContext context, ITokenService tokenService, IUsuarioPasswordHasher passwordHasher)
         {
             this._tokenService = tokenService;
+            this._passwordHasher = passwordHasher;
             this._context = context;
         }
 
         [AllowAnonymous]
         [HttpPost("register")]
-        public async Task<IActionResult> register([FromBody] Usuario usuario)
+        public async Task<IActionResult> register([FromBody] RegisterRequest request)
         {
+            var email = request.Email!.Trim();
             var userExist = await this._context.Usuarios.AsNoTracking()
-                   .FirstOrDefaultAsync(o => o.Email.Trim().ToUpper() == usuario.Email.ToUpper().Trim());
+                   .AnyAsync(o => o.Email!.Trim().ToUpper() == email.ToUpper());
 
-            if (userExist is not null)
+            if (userExist)
                 return BadRequest(new { Message = "Email já cadastrado!" });
+
+            var usuario = new Usuario
+            {
+                Name = request.Name!.Trim(),
+                Email = email,
+                YearOfBirth = request.YearOfBirth,
+                Role = request.Role ?? Usuario.Roles.Desbravador,
+            };
+            usuario.PasswordHash = this._passwordHasher.Hash(usuario, request.Password!);
 
             await this._context.Usuarios.AddAsync(usuario);
             await this._context.SaveChangesAsync();
@@ -70,6 +83,7 @@ namespace Desbravadores.Controllers
                 return NotFound(new { sucess = false, Message = "Usuário não encontrado!" });
 
             this._context.Update(user);
+            this._context.KeepStoredPasswordHashes();
             await this._context.SaveChangesAsync();
 
             return Ok(user);
@@ -110,14 +124,23 @@ namespace Desbravadores.Controllers
 
         [AllowAnonymous]
         [HttpPost("authenticate")]
-        public IActionResult Authenticate([FromBody] UsuarioDTO user)
+        public async Task<IActionResult> Authenticate([FromBody] LoginRequest login)
         {
-            var userData = this._context.Usuarios.Include(o=> o.Unidade).FirstOrDefault(o => o.Email.Trim().ToUpper() == user.Email.ToUpper().Trim()
-             && o.password == user.Password
-            );
+            var email = login.Email!.Trim().ToUpper();
+            var userData = await this._context.Usuarios.Include(o => o.Unidade)
+                .FirstOrDefaultAsync(o => o.Email!.Trim().ToUpper() == email);
 
-            if (userData is null)
-                return NotFound(new { Message = "Email ou senha inválidos!" });
+            var check = userData is null ? PasswordCheck.Failed : this._passwordHasher.Verify(userData, login.Password!);
+
+            if (userData is null || check == PasswordCheck.Failed)
+                return Unauthorized(new { Message = "Email ou senha inválidos!" });
+
+            if (check == PasswordCheck.SuccessRehashNeeded)
+            {
+                // Upgrade legacy plaintext (or outdated) hashes transparently.
+                userData.PasswordHash = this._passwordHasher.Hash(userData, login.Password!);
+                await this._context.SaveChangesAsync();
+            }
 
             return Ok(new { user = userData, jwt = this._tokenService.CreateToken(userData) });
         }

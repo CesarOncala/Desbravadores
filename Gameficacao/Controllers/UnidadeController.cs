@@ -63,6 +63,7 @@ namespace Desbravadores.Controllers
 
 
             this._context.Update(unidade);
+            this._context.KeepStoredPasswordHashes();
             await this._context.SaveChangesAsync();
 
             return Ok(unidade);
@@ -94,6 +95,7 @@ namespace Desbravadores.Controllers
                     return BadRequest(new { sucess = false, Message = "Um ou mais membros já estão em outra unidade!" });
 
                 this._context.Update(unidade);
+            this._context.KeepStoredPasswordHashes();
                 await this._context.SaveChangesAsync();
 
                 return Ok(unidade);
