@@ -20,16 +20,17 @@ using System.Threading.Tasks;
 namespace Desbravadores.Controllers
 {
     [Authorize]
-    [Route("api/[controller]")]
     [ApiController]
-    public class UsersController : ControllerBase
+    [Route("api/Usuario")]
+    [Route("api/Users")] // Legacy route still used by the TCCDBV mobile app.
+    public class UsuarioController : ControllerBase
     {
 
         readonly DataContext _context;
         readonly ITokenService _tokenService;
         readonly IUsuarioPasswordHasher _passwordHasher;
 
-        public UsersController(DataContext context, ITokenService tokenService, IUsuarioPasswordHasher passwordHasher)
+        public UsuarioController(DataContext context, ITokenService tokenService, IUsuarioPasswordHasher passwordHasher)
         {
             this._tokenService = tokenService;
             this._passwordHasher = passwordHasher;
