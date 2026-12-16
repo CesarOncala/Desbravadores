@@ -361,3 +361,24 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# --- Project-specific additions ---
+
+# IDEs
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Local databases (SQLite used in tests/dev)
+*.db
+*.db-shm
+*.db-wal
+
+# Local configuration and secrets (use `dotnet user-secrets` or environment variables)
+.env
+.env.*
+appsettings.*.local.json
+secrets.json
+
+# Test results and coverage
+TestResults/
+coverage/

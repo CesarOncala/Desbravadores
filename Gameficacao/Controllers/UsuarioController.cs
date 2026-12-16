@@ -1,159 +1,146 @@
-﻿using Desbravadores.Data;
+using Desbravadores.Contracts;
+using Desbravadores.Data;
 using Desbravadores.models;
+using Desbravadores.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.IdentityModel.Tokens;
-using Newtonsoft.Json;
-using System;
-using System.IdentityModel.Tokens.Jwt;
-using System.Linq;
-using System.Net.Http;
-using System.Net.Http.Headers;
-using System.Security.Claims;
-using System.Text;
-using System.Threading.Tasks;
 
-namespace Desbravadores.Controllers
+namespace Desbravadores.Controllers;
+
+[Authorize]
+[ApiController]
+[Route("api/Usuario")]
+[Route("api/Users")] // Legacy route still used by the TCCDBV mobile app.
+public sealed class UsuarioController(
+    DataContext context,
+    ITokenService tokenService,
+    IUsuarioPasswordHasher passwordHasher) : ApiControllerBase
 {
-    [Authorize]
-    [Route("api/[controller]")]
-    [ApiController]
-    public class UsersController : ControllerBase
+    /// <summary>
+    /// Creates an account. Self-registration always creates a Desbravador; the <c>role</c> field
+    /// is honoured only when the request is authenticated as a Lider.
+    /// </summary>
+    [AllowAnonymous]
+    [HttpPost("register")]
+    [ProducesResponseType<UsuarioResponse>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Register([FromBody] RegisterRequest request, CancellationToken ct)
     {
+        var email = request.Email!.Trim();
+        if (await FindByEmail(email).AnyAsync(ct))
+            return Error(StatusCodes.Status409Conflict, "Email já cadastrado!");
 
-        readonly DataContext _context;
-        readonly IConfiguration _configuration;
-
-        public UsersController(DataContext context, IConfiguration configuration)
+        var usuario = new Usuario
         {
-            this._configuration = configuration;
-            this._context = context;
+            Name = request.Name!.Trim(),
+            Email = email,
+            YearOfBirth = request.YearOfBirth,
+            Role = RoleRules.RoleForNewUser(User, request.Role),
+        };
+        usuario.PasswordHash = passwordHasher.Hash(usuario, request.Password!);
+
+        context.Usuarios.Add(usuario);
+        await context.SaveChangesAsync(ct);
+
+        return StatusCode(StatusCodes.Status201Created, usuario.ToResponse());
+    }
+
+    [AllowAnonymous]
+    [HttpPost("authenticate")]
+    [ProducesResponseType<LoginResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> Authenticate([FromBody] LoginRequest login, CancellationToken ct)
+    {
+        var usuario = await FindByEmail(login.Email!.Trim()).Include(o => o.Unidade).FirstOrDefaultAsync(ct);
+
+        var check = usuario is null ? PasswordCheck.Failed : passwordHasher.Verify(usuario, login.Password!);
+        if (usuario is null || check == PasswordCheck.Failed)
+            return Error(StatusCodes.Status401Unauthorized, "Email ou senha inválidos!");
+
+        if (check == PasswordCheck.SuccessRehashNeeded)
+        {
+            // Upgrades legacy plaintext (or outdated) hashes transparently.
+            usuario.PasswordHash = passwordHasher.Hash(usuario, login.Password!);
+            await context.SaveChangesAsync(ct);
         }
 
-        [AllowAnonymous]
-        [HttpPost("register")]
-        public async Task<IActionResult> register([FromBody] Usuario usuario)
-        {
-            var userExist = await this._context.Usuarios.AsNoTracking()
-                   .FirstOrDefaultAsync(o => o.Email.Trim().ToUpper() == usuario.Email.ToUpper().Trim());
+        return Ok(new LoginResponse(usuario.ToResponse(), tokenService.CreateToken(usuario)));
+    }
 
-            if (userExist is not null)
-                return BadRequest(new { Message = "Email já cadastrado!" });
+    [Authorize(Roles = AppRoles.Lider)]
+    [HttpGet("Lideres")]
+    public async Task<IEnumerable<SelectItem<UsuarioResponse>>> Lideres(CancellationToken ct) =>
+        (await Usuarios().Where(o => o.Role == Usuario.Roles.Lider).ToListAsync(ct)).Select(o => o.ToSelectItem());
 
-            await this._context.Usuarios.AddAsync(usuario);
-            await this._context.SaveChangesAsync();
+    [Authorize(Roles = AppRoles.Lider)]
+    [HttpGet("Desbravadores")]
+    public async Task<IEnumerable<SelectItem<UsuarioResponse>>> Desbravadores(CancellationToken ct) =>
+        (await Usuarios().Where(o => o.Role == Usuario.Roles.Desbravador).ToListAsync(ct)).Select(o => o.ToSelectItem());
 
-            return Ok(usuario);
-        }
+    [Authorize(Roles = AppRoles.Lider)]
+    [HttpGet("Desbravadores/{unidadeId:int}")]
+    public async Task<IEnumerable<SelectItem<UsuarioResponse>>> Desbravadores(int unidadeId, CancellationToken ct) =>
+        (await Usuarios().Where(o => o.Role == Usuario.Roles.Desbravador && o.UnidadeId == unidadeId).ToListAsync(ct))
+            .Select(o => o.ToSelectItem());
 
-        [HttpGet("Lideres")]
-        public async Task<IActionResult> Lideres()
-        {
-           return Ok((await this._context.Usuarios.Where(o=> o.Role == Usuario.Roles.Lider).ToListAsync())
-               .Select(o=> new {
-                    item = o.Name,
-                    id = o.Id,
-                    obj = o
-               }));
-        }
+    /// <summary>All users except the caller (the app's "Desbravadores" tab).</summary>
+    [Authorize(Roles = AppRoles.Lider)]
+    [HttpGet("ListDBVS")]
+    public async Task<IEnumerable<UsuarioResponse>> ListDBVS(CancellationToken ct)
+    {
+        var userId = User.GetUserId();
+        return (await Usuarios().Where(o => o.Id != userId).ToListAsync(ct)).Select(o => o.ToResponse());
+    }
 
-        [HttpPut]
-        public async Task<IActionResult> Put([FromBody] Usuario user)
-        {
-            var UserData = await this._context.Usuarios.AsNoTracking()
-                .FirstOrDefaultAsync(o => o.Id == user.Id);
+    /// <summary>
+    /// Updates a user's name, year of birth, score and level. Score and level are assigned
+    /// manually by a Lider. Email, role and password cannot be changed here.
+    /// </summary>
+    [Authorize(Roles = AppRoles.Lider)]
+    [HttpPut]
+    [ProducesResponseType<UsuarioResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Put([FromBody] UpdateUsuarioRequest request, CancellationToken ct)
+    {
+        var usuario = await context.Usuarios.Include(o => o.Unidade).FirstOrDefaultAsync(o => o.Id == request.Id, ct);
+        if (usuario is null)
+            return Error(StatusCodes.Status404NotFound, "Usuário não encontrado!");
 
-            if (UserData == null)
-                return NotFound(new { sucess = false, Message = "Usuário não encontrado!" });
+        if (request.Name is not null) usuario.Name = request.Name.Trim();
+        if (request.YearOfBirth is { } year) usuario.YearOfBirth = year;
+        if (request.Score is { } score) usuario.Score = score;
+        if (request.Nivel is { } nivel) usuario.Nivel = nivel;
 
-            this._context.Update(user);
-            await this._context.SaveChangesAsync();
+        await context.SaveChangesAsync(ct);
+        return Ok(usuario.ToResponse());
+    }
 
-            return Ok(user);
-        }
+    /// <summary>Promotes a user to Lider or demotes back to Desbravador. Lider only, never on yourself.</summary>
+    [Authorize(Roles = AppRoles.Lider)]
+    [HttpPut("{id:int}/role")]
+    [ProducesResponseType<UsuarioResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> ChangeRole(int id, [FromBody] ChangeRoleRequest request, CancellationToken ct)
+    {
+        if (!RoleRules.CanChangeRole(User, id))
+            return Error(StatusCodes.Status400BadRequest, "Você não pode alterar o seu próprio perfil.");
 
+        var usuario = await context.Usuarios.Include(o => o.Unidade).FirstOrDefaultAsync(o => o.Id == id, ct);
+        if (usuario is null)
+            return Error(StatusCodes.Status404NotFound, "Usuário não encontrado!");
 
-        [HttpGet("ListDBVS")]
-        public async Task<IActionResult> ListDBVS()
-        {
-            int userId = int.Parse(User.Claims.FirstOrDefault(o => o.Type == "UserId").Value);
-            return Ok((await this._context.Usuarios.Where(o=> o.Id != userId).ToListAsync()));
-        }
+        usuario.Role = request.Role!.Value;
+        await context.SaveChangesAsync(ct);
+        return Ok(usuario.ToResponse());
+    }
 
-        [HttpGet("Desbravadores")]
-        public async Task<IActionResult> Desbravadores()
-        {
-            return Ok((await this._context.Usuarios.Where(o => o.Role == Usuario.Roles.Desbravador).ToListAsync())
-               .Select(o => new {
-                   item = o.Name,
-                   id = o.Id,
-                   obj = o
-               }));
-        }
+    IQueryable<Usuario> Usuarios() => context.Usuarios.AsNoTracking().Include(o => o.Unidade).OrderBy(o => o.Name);
 
-        [HttpGet("Desbravadores/{unidadeId}")]
-        public async Task<IActionResult> Desbravadores(int unidadeId)
-        {
-
-            return Ok((await this._context.Usuarios.Where(o => o.Role == Usuario.Roles.Desbravador &&
-            o.UnidadeId == unidadeId).ToListAsync()).Select(o=> new { 
-                item = o.Name,
-                id = o.Id,
-                obj = o
-            }));
-                    
-        }
-
-
-        [AllowAnonymous]
-        [HttpPost("authenticate")]
-        public async Task<IActionResult> Authenticate([FromBody] UsuarioDTO user)
-        {
-            var userData = this._context.Usuarios.Include(o=> o.Unidade).FirstOrDefault(o => o.Email.Trim().ToUpper() == user.Email.ToUpper().Trim()
-             && o.password == user.Password
-            );
-
-            if (userData is null)
-                return NotFound(new { Message = "Email ou senha inválidos!" });
-
-            var jwtToken = await GenerateJwtToken(userData);
-
-            return Ok(new { user = jwtToken.user, jwt = jwtToken.token });
-        }
-
-        async Task<(Usuario user, string token)> GenerateJwtToken(Usuario user)
-        {
-            var tokenHandler = new JwtSecurityTokenHandler();
-            var key = Encoding.UTF8.GetBytes(_configuration["AppSettings:Secret"]);
-
-            var claims = new ClaimsIdentity(new Claim[]
-            {
-                        new Claim(ClaimTypes.NameIdentifier, user.Name),
-                        new Claim(ClaimTypes.Email, user.Email),
-                        new Claim(ClaimTypes.Role, user.Role.ToString()),
-                        new Claim(ClaimTypes.DateOfBirth, user.YearOfBirth.ToString()),
-                        new Claim("UserId", user.Id.ToString()),
-                        new Claim("Nivel", user.Nivel.ToString()),
-                        new Claim("Score",user.Score.ToString())
-            });
-
-            var tokenDescriptor = new SecurityTokenDescriptor
-            {
-                Subject = claims,
-                Expires = DateTime.UtcNow.AddHours(8),
-                SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha256Signature)
-            };
-
-            var token = tokenHandler.CreateToken(tokenDescriptor);
-
-            return (user, tokenHandler.WriteToken(token));
-
-        }
-
-
-
-
+    IQueryable<Usuario> FindByEmail(string email)
+    {
+        var normalized = email.ToUpperInvariant();
+        return context.Usuarios.Where(o => o.Email!.Trim().ToUpper() == normalized);
     }
 }

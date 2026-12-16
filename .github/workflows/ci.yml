@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore Desbravadores.sln
+
+      - name: Build
+        run: dotnet build Desbravadores.sln -c Release --no-restore
+
+      - name: Test
+        run: dotnet test --solution Desbravadores.sln -c Release --no-build
+
+  migrations:
+    name: Apply EF Core migrations (SQL Server)
+    runs-on: ubuntu-latest
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          # Throwaway container that only lives for this job; not a real credential.
+          MSSQL_SA_PASSWORD: Ci_Only_Passw0rd!
+        ports:
+          - 1433:1433
+    env:
+      ConnectionStrings__DefaultConnection: "Server=localhost,1433;Database=Desbravadores;User Id=sa;Password=Ci_Only_Passw0rd!;TrustServerCertificate=True"
+    defaults:
+      run:
+        working-directory: Gameficacao
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore tools
+        run: dotnet tool restore
+
+      - name: Restore packages
+        run: dotnet restore
+
+      - name: Model has no pending changes
+        run: dotnet ef migrations has-pending-model-changes
+
+      - name: Apply migrations (retries while SQL Server starts)
+        run: |
+          for attempt in $(seq 1 12); do
+            if dotnet ef database update; then exit 0; fi
+            echo "SQL Server not ready yet (attempt $attempt), waiting..."
+            sleep 10
+          done
+          exit 1
+
+  docker:
+    name: Docker image builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t desbravadores-api:ci .
